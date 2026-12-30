@@ -526,4 +526,185 @@ class TimerService : Service() {
         val vibrator = getVibrator()
         val pattern = longArrayOf(0L, 500L, 400L, 500L, 800L)
         if (vibrator.hasVibrator()) {
-            vibrator.vibrate(VibrationEffect.create
+                        vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        }
+    }
+
+    private fun stopAlarmSoundAndVibration() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+
+        try {
+            getVibrator().cancel()
+        } catch (_: Exception) {
+        }
+        releaseAlarmWakeLock()
+    }
+
+    private fun getVibrator(): Vibrator {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+            vm.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        }
+    }
+
+    private fun createNotificationChannels() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val timerChannel = NotificationChannel(
+            CHANNEL_ID_TIMER,
+            "Active Timer",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Shows the live focus or break timer"
+            setShowBadge(false)
+        }
+
+        val alarmChannel = NotificationChannel(
+            CHANNEL_ID_ALARM,
+            "Timer Finished Alarm",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alerts when a focus or break phase completes"
+            setSound(null, null)
+            enableVibration(false)
+        }
+
+        nm.createNotificationChannel(timerChannel)
+        nm.createNotificationChannel(alarmChannel)
+    }
+
+    private fun buildOngoingNotification(): Notification {
+        val state = _state.value
+        val phaseLabel = when {
+            state.mode == TimerMode.STOPWATCH -> "Flowtime Stopwatch"
+            state.phase == TimerPhase.FOCUS -> "Focus (${state.currentSessionInCycle}/${state.config.sessionsPerCycle})"
+            state.phase == TimerPhase.SHORT_BREAK -> "Short Break"
+            else -> "Long Break"
+        }
+        val statusSuffix = if (state.status == RunStatus.PAUSED) " · Paused" else ""
+        val timeText = formatMillis(state.displayMillis)
+        val distractionNote = if (state.mode == TimerMode.STOPWATCH || state.phase == TimerPhase.FOCUS) {
+            " · ${state.distractionTimestamps.size} distracted"
+        } else {
+            ""
+        }
+
+        val toggleAction = if (state.status == RunStatus.PAUSED) {
+            NotificationCompat.Action(
+                0,
+                "Resume",
+                serviceActionPendingIntent(ACTION_RESUME, REQ_CODE_RESUME)
+            )
+        } else {
+            NotificationCompat.Action(
+                0,
+                "Pause",
+                serviceActionPendingIntent(ACTION_PAUSE, REQ_CODE_PAUSE)
+            )
+        }
+
+        val stopLabel = if (state.mode == TimerMode.STOPWATCH) "Finish & Save" else "Stop"
+        val stopAction = NotificationCompat.Action(
+            0,
+            stopLabel,
+            serviceActionPendingIntent(ACTION_STOP_AND_SAVE, REQ_CODE_STOP)
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID_TIMER)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("$phaseLabel$statusSuffix")
+            .setContentText("$timeText  •  ${state.config.tag}$distractionNote")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openAppPendingIntent())
+            .addAction(toggleAction)
+            .addAction(stopAction)
+            .build()
+    }
+
+    private fun buildAlarmRingingNotification(finishedPhase: TimerPhase): Notification {
+        val title = when (finishedPhase) {
+            TimerPhase.FOCUS -> "Focus session complete"
+            TimerPhase.SHORT_BREAK -> "Short break over"
+            TimerPhase.LONG_BREAK -> "Long break over"
+        }
+        val dismissAction = NotificationCompat.Action(
+            0,
+            "Dismiss",
+            serviceActionPendingIntent(ACTION_DISMISS_ALARM, REQ_CODE_DISMISS)
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID_ALARM)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText("Tap Dismiss to silence alarm")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setContentIntent(openAppPendingIntent())
+            .addAction(dismissAction)
+            .build()
+    }
+
+    private fun updateOngoingNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID_TIMER, buildOngoingNotification())
+    }
+
+    companion object {
+        const val CHANNEL_ID_TIMER = "focus_timer_ongoing"
+        const val CHANNEL_ID_ALARM = "focus_timer_alarm"
+        private const val NOTIFICATION_ID_TIMER = 1001
+
+        private const val REQ_CODE_ALARM = 2001
+        private const val REQ_CODE_PAUSE = 2002
+        private const val REQ_CODE_RESUME = 2003
+        private const val REQ_CODE_STOP = 2004
+        private const val REQ_CODE_DISMISS = 2005
+        private const val REQ_CODE_OPEN_APP = 2006
+
+        const val ACTION_START_POMODORO = "com.focus.timer.START_POMODORO"
+        const val ACTION_START_STOPWATCH = "com.focus.timer.START_STOPWATCH"
+        const val ACTION_PAUSE = "com.focus.timer.PAUSE"
+        const val ACTION_RESUME = "com.focus.timer.RESUME"
+        const val ACTION_LOG_DISTRACTION = "com.focus.timer.LOG_DISTRACTION"
+        const val ACTION_STOP_AND_SAVE = "com.focus.timer.STOP_AND_SAVE"
+        const val ACTION_ALARM_TRIGGERED = "com.focus.timer.ALARM_TRIGGERED"
+        const val ACTION_DISMISS_ALARM = "com.focus.timer.DISMISS_ALARM"
+
+        const val EXTRA_FOCUS_MIN = "extra_focus_min"
+        const val EXTRA_SHORT_MIN = "extra_short_min"
+        const val EXTRA_LONG_MIN = "extra_long_min"
+        const val EXTRA_SESSIONS_CYCLE = "extra_sessions_cycle"
+        const val EXTRA_AUTO_TRANSITION = "extra_auto_transition"
+        const val EXTRA_TAG = "extra_tag"
+        const val EXTRA_PHASE = "extra_phase"
+        const val EXTRA_SESSION_INDEX = "extra_session_index"
+
+        private val _state = MutableStateFlow(TimerUiState())
+        val state: StateFlow<TimerUiState> = _state.asStateFlow()
+
+        fun formatMillis(millis: Long): String {
+            val totalSeconds = max(0L, millis / 1000L)
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            val seconds = totalSeconds % 60L
+            return if (hours > 0L) {
+                String.format("%d:%02d:%02d", hours, minutes, seconds)
+            } else {
+                String.format("%02d:%02d", minutes, seconds)
+            }
+        }
+    }
+}
+
