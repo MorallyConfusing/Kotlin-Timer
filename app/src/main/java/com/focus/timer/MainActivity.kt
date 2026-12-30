@@ -147,7 +147,8 @@ private fun FocusAppRoot(onRequestExactAlarm: () -> Unit) {
     val needsExactAlarm = remember(selectedTab, timerState.status) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            !am.canScheduleExactAlarms()
+            am.canScheduleExactAlarms().not()
+            
         } else {
             false
         }
